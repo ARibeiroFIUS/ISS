@@ -1,0 +1,50 @@
+name: gitleaks
+
+# Procura segredos (senhas, tokens, chaves) nos commits novos de cada push e PR.
+# Usa o binário oficial do gitleaks com checksum conferido (sem action de terceiros).
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Instalar gitleaks 8.30.1
+        run: |
+          set -eu
+          curl -sSfL -o gl.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gl.tgz" | sha256sum -c -
+          tar -xzf gl.tgz gitleaks
+          ./gitleaks version
+
+      - name: Varrer commits novos
+        env:
+          EVENTO: ${{ github.event_name }}
+          ANTES: ${{ github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          CABECA: ${{ github.event.pull_request.head.sha }}
+          PADRAO: ${{ github.event.repository.default_branch }}
+        run: |
+          set -eu
+          ZERO=0000000000000000000000000000000000000000
+          if [ "$EVENTO" = "pull_request" ]; then
+            FAIXA="$BASE..$CABECA"
+          elif [ "$EVENTO" = "push" ] && [ -n "$ANTES" ] && [ "$ANTES" != "$ZERO" ] && git cat-file -e "$ANTES^{commit}" 2>/dev/null; then
+            FAIXA="$ANTES..$GITHUB_SHA"
+          elif git rev-parse -q --verify "origin/$PADRAO" >/dev/null && [ "$(git rev-parse "origin/$PADRAO")" != "$GITHUB_SHA" ]; then
+            FAIXA="origin/$PADRAO..$GITHUB_SHA"
+          else
+            FAIXA="$GITHUB_SHA~1..$GITHUB_SHA"
+          fi
+          echo "Faixa analisada: $FAIXA"
+          ./gitleaks git --redact --no-banner --exit-code 1 --log-opts="$FAIXA" .
